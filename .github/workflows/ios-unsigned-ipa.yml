@@ -1,0 +1,144 @@
+name: 2. Build vbams.ipa (Gratis — Tanpa Apple Developer)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versi rilis (contoh: 0.1.0)'
+        required: true
+        default: '0.1.0'
+      bundle_id:
+        description: 'Bundle ID sementara (Sideloadly/SideStore akan sesuaikan otomatis)'
+        required: true
+        default: 'com.example.vbams'
+
+permissions:
+  contents: write
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    env:
+      UNITY_VERSION: '6000.6.8f1'
+      UNITY_PATH: '/Applications/Unity/Hub/Editor/6000.6.8f1/Unity.app/Contents/MacOS/Unity'
+      CARDBOARDXR_BUNDLE_ID: ${{ inputs.bundle_id }}
+      CARDBOARDXR_VERSION: ${{ inputs.version }}
+      CARDBOARDXR_BUILD: ${{ github.run_number }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare opaque 1024x1024 app icon
+        run: |
+          mkdir -p Assets/_Project/Branding
+          if [ ! -f Assets/_Project/Branding/AppIcon.png ]; then
+            cp Tools/ci/vbams-icon-1024.png Assets/_Project/Branding/AppIcon.png
+          fi
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: unity-ios-free-library-${{ env.UNITY_VERSION }}-${{ hashFiles('Packages/manifest.json', 'Packages/packages-lock.json') }}
+          restore-keys: |
+            unity-ios-free-library-${{ env.UNITY_VERSION }}-
+
+      - name: Install Unity Hub & Unity ${{ env.UNITY_VERSION }} (iOS module)
+        run: |
+          if [ ! -x "$UNITY_PATH" ]; then
+            brew install --cask unity-hub
+            HUB="/Applications/Unity Hub.app/Contents/MacOS/Unity Hub"
+            CHANGESET=$(curl -fsSL "https://services.api.unity.com/unity/editor/release/v1/releases?version=${UNITY_VERSION}" \
+              | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['results'][0]['shortRevision'])")
+            echo "Installing Unity ${UNITY_VERSION} (${CHANGESET}) with iOS module..."
+            "$HUB" -- --headless install --version "$UNITY_VERSION" --changeset "$CHANGESET" --module ios --cm
+          fi
+          "$UNITY_PATH" -version
+
+      - name: Activate Unity Personal License (Free)
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+        run: |
+          if [ -z "$UNITY_LICENSE" ]; then
+            echo "::error::Secret UNITY_LICENSE belum diisi! Jalankan workflow '1. Get Unity License Request (.alf)' dulu, tukar di https://license.unity3d.com/manual, lalu simpan isi .ulf ke Secret UNITY_LICENSE."
+            exit 1
+          fi
+          mkdir -p "$HOME/Library/Application Support/Unity"
+          printf '%s' "$UNITY_LICENSE" > "$HOME/Library/Application Support/Unity/Unity_lic.ulf"
+
+      - name: Generate Labels.unity scene
+        run: |
+          "$UNITY_PATH" -batchmode -quit -nographics -projectPath . \
+            -executeMethod ProjectBootstrap.DemoScenes.MakeMissing -logFile make.log || true
+          grep -E "\[DemoScenes\]|error CS" make.log | head -30 || true
+          ! grep -q "error CS" make.log
+
+      - name: Run EditMode unit tests
+        run: |
+          "$UNITY_PATH" -batchmode -nographics -projectPath . \
+            -runTests -testPlatform EditMode -testResults results.xml -logFile tests.log || true
+          python3 -c "
+          import xml.etree.ElementTree as ET, sys
+          tree = ET.parse('results.xml')
+          root = tree.getroot()
+          print('Tests:', root.attrib.get('total'), 'Passed:', root.attrib.get('passed'), 'Failed:', root.attrib.get('failed'))
+          if int(root.attrib.get('failed', '1')) != 0:
+              sys.exit(1)
+          "
+
+      - name: Export iOS Xcode project from Unity
+        run: |
+          CARDBOARDXR_VIDEOS="$RUNNER_TEMP/none" zsh Tools/make_videos.sh
+          "$UNITY_PATH" -batchmode -quit -nographics -projectPath . -buildTarget iOS \
+            -executeMethod ProjectBootstrap.StereoBuilder.BuildIos -logFile unity-ios.log || true
+          grep -E "\[Build\]|error CS" unity-ios.log | head -30 || true
+          grep -q "Build Succeeded" unity-ios.log
+
+      - name: Compile unsigned .app & package vbams-unsigned.ipa
+        run: |
+          DERIVED="$RUNNER_TEMP/ios-derived"
+          xcodebuild -project Builds/iOS/Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+          APP_PATH=$(ls -td "$DERIVED"/Build/Products/Release-iphoneos/*.app | head -1)
+          echo "Built app: $APP_PATH"
+
+          STAGE="$RUNNER_TEMP/ipa-stage"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/"
+          (cd "$STAGE" && zip -qry "$RUNNER_TEMP/vbams-v${CARDBOARDXR_VERSION}-b${CARDBOARDXR_BUILD}-unsigned.ipa" Payload)
+          ls -lh "$RUNNER_TEMP"/vbams-*-unsigned.ipa
+
+      - name: Upload vbams-unsigned.ipa as Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vbams-v${{ inputs.version }}-b${{ github.run_number }}-unsigned-ipa
+          path: |
+            ${{ runner.temp }}/vbams-*-unsigned.ipa
+            results.xml
+            make.log
+            tests.log
+            unity-ios.log
+          if-no-files-found: ignore
+
+      - name: Publish direct download link on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${CARDBOARDXR_VERSION}-b${CARDBOARDXR_BUILD}"
+          IPA=$(ls "$RUNNER_TEMP"/vbams-*-unsigned.ipa | head -1)
+          gh release create "$TAG" "$IPA" \
+            --title "vbams ${TAG} (iOS Unsigned IPA)" \
+            --notes "Build iOS gratis untuk iPhone 11 (CardboardXR + Demo Label Benda + Gemini). Install dengan Sideloadly atau SideStore menggunakan Apple ID biasa."
