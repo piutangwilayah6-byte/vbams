@@ -7,16 +7,18 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="vbams" />
   <meta name="theme-color" content="#060a10" />
-  <title>vbams — VR Label Benda & Gemini</title>
+  <title>vbams — VR Label Benda &amp; Gemini Live</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icon-1024.png" />
   <style>
     :root {
       --bg: #060a10;
-      --surface: rgba(13, 21, 33, 0.92);
-      --border: rgba(82, 214, 255, 0.35);
+      --surface: rgba(10, 18, 30, 0.90);
+      --border: rgba(82, 214, 255, 0.42);
       --accent: #52d6ff;
+      --live: #ff3b5c;
       --danger: #e53935;
+      --ok: #2e7d32;
       --text: #f4f8fc;
       --muted: #a9bed4;
     }
@@ -27,11 +29,9 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
 
-    /* Hidden raw camera video & snapshot canvas */
     #cameraVideo { position: fixed; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
     #snapCanvas { display: none; }
 
-    /* Viewport container: Stereo (2 eyes) or Mono (1 full screen) */
     #viewport {
       position: fixed; inset: 0; display: flex; width: 100%; height: 100%;
       background: #000;
@@ -50,7 +50,7 @@
 
     /* Label overlay layer per eye */
     .label-layer {
-      position: absolute; inset: 0; pointer-events: none; overflow: hidden;
+      position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 10;
     }
     .vr-label {
       position: absolute; transform: translate(-50%, -100%);
@@ -71,90 +71,160 @@
       box-shadow: 0 6px 20px rgba(0,0,0,0.65);
     }
     #viewport.stereo .vr-label-card {
-      font-size: 16px; padding: 4px 10px; border-left-width: 5px;
+      font-size: 15px; padding: 4px 10px; border-left-width: 5px;
     }
-    .vr-label-stem {
-      width: 3px; height: 18px; background: var(--accent);
-    }
+    .vr-label-stem { width: 3px; height: 16px; background: var(--accent); }
     .vr-label-dot {
       width: 10px; height: 10px; border-radius: 50%;
       background: var(--accent); box-shadow: 0 0 10px var(--accent);
     }
 
-    /* Center reticle per eye */
-    .reticle {
-      position: absolute; left: 50%; top: 50%;
-      width: 8px; height: 8px; margin: -4px 0 0 -4px;
-      border-radius: 50%; border: 2px solid rgba(255,255,255,0.75);
-      pointer-events: none;
+    /* In-VR Floating Dashboard (mirrored in both eyes, clickable via Gaze+Dwell or Tap) */
+    .vr-dashboard {
+      position: absolute;
+      left: 50%; bottom: 18%;
+      transform: translateX(-50%);
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+      width: min(92%, 340px);
+      background: rgba(8, 15, 26, 0.86);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      padding: 10px;
+      z-index: 25;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.65);
+      transition: opacity 0.2s, transform 0.12s ease-out;
+    }
+    .vr-dashboard.hidden-dash { display: none; }
+    #viewport.stereo .vr-dashboard {
+      width: 88%; bottom: 19%; padding: 7px; gap: 6px; border-radius: 14px;
+    }
+    .vr-dash-title {
+      width: 100%; text-align: center; font-size: 11px; font-weight: 700;
+      letter-spacing: 0.6px; color: var(--accent); text-transform: uppercase;
+      margin-bottom: 2px;
+    }
+    .vr-btn {
+      flex: 1 1 44%;
+      min-height: 44px;
+      border-radius: 12px;
+      border: 2px solid rgba(255,255,255,0.18);
+      background: rgba(24, 42, 66, 0.92);
+      color: #fff;
+      font-size: 13px; font-weight: 800;
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 6px 8px;
+      cursor: pointer;
+      transition: transform 0.1s, border-color 0.12s, background 0.15s;
+    }
+    #viewport.stereo .vr-btn { min-height: 36px; font-size: 11px; border-radius: 10px; padding: 4px 6px; }
+    .vr-btn.gaze-hover {
+      border-color: #ffffff;
+      transform: scale(1.06);
+      box-shadow: 0 0 16px rgba(82, 214, 255, 0.75);
+    }
+    .vr-btn.btn-live {
+      flex: 1 1 100%;
+      background: linear-gradient(135deg, #1a56db, #0288d1);
+      border-color: rgba(130, 224, 255, 0.7);
+      font-size: 14px;
+    }
+    #viewport.stereo .vr-btn.btn-live { font-size: 12px; }
+    .vr-btn.btn-live.active {
+      background: linear-gradient(135deg, #d32f2f, #ff3b5c);
+      border-color: #fff;
+      animation: pulseGlow 1.3s infinite;
+    }
+    .vr-btn.active-toggle {
+      background: #00acc1; color: #04131c; border-color: #fff;
+    }
+    @keyframes pulseGlow {
+      0%,100% { box-shadow: 0 0 8px rgba(255,59,92,0.5); }
+      50% { box-shadow: 0 0 20px rgba(255,59,92,0.95); }
     }
 
-    /* Always-visible "Gemini sedang melihat" privacy indicator (shown in each eye) */
+    /* Center gaze reticle with SVG dwell progress ring per eye */
+    .reticle-wrap {
+      position: absolute; left: 50%; top: 50%;
+      width: 28px; height: 28px; margin: -14px 0 0 -14px;
+      pointer-events: none; z-index: 30;
+    }
+    .reticle-dot {
+      position: absolute; left: 50%; top: 50%;
+      width: 6px; height: 6px; margin: -3px 0 0 -3px;
+      border-radius: 50%; background: rgba(255,255,255,0.9);
+      box-shadow: 0 0 6px #000;
+    }
+    .reticle-ring {
+      width: 28px; height: 28px; transform: rotate(-90deg);
+    }
+    .reticle-ring circle {
+      fill: none; stroke: var(--accent); stroke-width: 3;
+      stroke-dasharray: 69.1; stroke-dashoffset: 69.1;
+      transition: stroke-dashoffset 0.05s linear;
+    }
+
+    /* Always-visible privacy badge in each eye */
     .seeing-badge {
-      position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
       background: rgba(198, 40, 40, 0.94);
-      color: #fff; font-weight: 700; font-size: 13px;
-      padding: 6px 14px; border-radius: 999px;
-      display: none; align-items: center; gap: 7px;
+      color: #fff; font-weight: 700; font-size: 12px;
+      padding: 5px 12px; border-radius: 999px;
+      display: none; align-items: center; gap: 6px;
       box-shadow: 0 4px 16px rgba(0,0,0,0.5);
-      z-index: 20; white-space: nowrap;
+      z-index: 28; white-space: nowrap;
     }
     .seeing-badge.active { display: flex; }
     .seeing-dot {
-      width: 9px; height: 9px; border-radius: 50%; background: #fff;
+      width: 8px; height: 8px; border-radius: 50%; background: #fff;
       animation: pulse 1s infinite;
     }
     @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
 
     /* Transcript overlay per eye */
     .transcript-box {
-      position: absolute; bottom: 82px; left: 50%; transform: translateX(-50%);
-      width: min(90%, 420px);
+      position: absolute; top: 44px; left: 50%; transform: translateX(-50%);
+      width: min(90%, 380px);
       background: rgba(8, 14, 24, 0.92);
       border: 1.5px solid var(--border);
-      border-radius: 14px; padding: 10px 14px;
-      display: none; flex-direction: column; gap: 4px;
-      z-index: 15; pointer-events: none;
+      border-radius: 12px; padding: 8px 12px;
+      display: none; flex-direction: column; gap: 3px;
+      z-index: 22; pointer-events: none;
     }
     .transcript-box.visible { display: flex; }
-    .transcript-user { font-size: 13px; color: #90d5ff; font-weight: 600; }
-    .transcript-ai { font-size: 16px; color: #fff; font-weight: 700; line-height: 1.3; }
-    #viewport.stereo .transcript-box { width: 88%; bottom: 72px; padding: 7px 10px; }
-    #viewport.stereo .transcript-ai { font-size: 13px; }
+    .transcript-user { font-size: 12px; color: #90d5ff; font-weight: 600; }
+    .transcript-ai { font-size: 14px; color: #fff; font-weight: 700; line-height: 1.3; }
+    #viewport.stereo .transcript-box { width: 88%; padding: 6px 8px; }
+    #viewport.stereo .transcript-ai { font-size: 12px; }
 
-    /* Bottom control bar */
+    /* Compact outer control strip (outside VR / setup) */
     #controls {
-      position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
-      display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+      position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%);
+      display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
       background: var(--surface); border: 1px solid var(--border);
-      padding: 8px 12px; border-radius: 999px;
-      z-index: 40; max-width: 96vw; overflow-x: auto;
+      padding: 6px 10px; border-radius: 999px;
+      z-index: 45; max-width: 96vw; overflow-x: auto;
       backdrop-filter: blur(10px);
     }
     button.btn {
       border: none; border-radius: 999px;
-      padding: 10px 15px; font-size: 14px; font-weight: 700;
+      padding: 8px 12px; font-size: 13px; font-weight: 700;
       cursor: pointer; white-space: nowrap; color: #fff;
-      background: #1e3148; transition: transform 0.1s, background 0.15s;
+      background: #1e3148;
     }
-    button.btn:active { transform: scale(0.96); }
     button.btn-primary { background: #0288d1; }
     button.btn-danger { background: var(--danger); }
-    button.btn-talk { background: #2e7d32; }
-    button.btn-talk.recording { background: #d32f2f; animation: pulse 0.9s infinite; }
-    button.btn-active { background: #00acc1; color: #04131c; }
 
     #statusPill {
-      position: fixed; top: 12px; left: 12px;
+      position: fixed; top: 8px; left: 8px;
       background: var(--surface); border: 1px solid var(--border);
-      padding: 6px 12px; border-radius: 999px;
-      font-size: 12px; color: var(--muted); z-index: 35;
-      max-width: 65vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      padding: 4px 10px; border-radius: 999px;
+      font-size: 11px; color: var(--muted); z-index: 40;
+      max-width: 44vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
 
     /* Modals */
     .modal-backdrop {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.8);
+      position: fixed; inset: 0; background: rgba(0,0,0,0.82);
       display: none; align-items: center; justify-content: center;
       z-index: 100; padding: 16px;
     }
@@ -185,51 +255,75 @@
   <div id="statusPill">vbams siap — tekan Mulai Kamera</div>
 
   <div id="viewport" class="stereo">
-    <div class="eye eye-left">
+    <!-- LEFT EYE -->
+    <div class="eye eye-left" id="eyeLeft">
       <canvas class="eye-canvas" id="canvasLeft"></canvas>
-      <div class="seeing-badge" data-badge><span class="seeing-dot"></span>Gemini sedang melihat</div>
+      <div class="seeing-badge" data-badge><span class="seeing-dot"></span><span data-badge-text>Gemini sedang melihat</span></div>
       <div class="label-layer" id="labelsLeft"></div>
       <div class="transcript-box" data-transcript>
         <div class="transcript-user" data-t-user></div>
         <div class="transcript-ai" data-t-ai></div>
       </div>
-      <div class="reticle"></div>
+      <div class="vr-dashboard" data-dashboard>
+        <div class="vr-dash-title">Dasbor VR vbams · Tatap 1,5 dtk / Tap</div>
+        <button class="vr-btn btn-live" data-action="live">✨ Gemini Live (Suara + Kamera)</button>
+        <button class="vr-btn" data-action="scan">👁️ Pindai Label</button>
+        <button class="vr-btn" data-action="mock">🏷️ Mode Contoh</button>
+        <button class="vr-btn" data-action="interrupt">🔇 Potong Suara</button>
+        <button class="vr-btn" data-action="hideDash">✖️ Sembunyi</button>
+      </div>
+      <div class="reticle-wrap">
+        <svg class="reticle-ring" viewBox="0 0 28 28"><circle cx="14" cy="14" r="11" data-dwell-ring /></svg>
+        <div class="reticle-dot"></div>
+      </div>
     </div>
-    <div class="eye eye-right">
+
+    <!-- RIGHT EYE -->
+    <div class="eye eye-right" id="eyeRight">
       <canvas class="eye-canvas" id="canvasRight"></canvas>
-      <div class="seeing-badge" data-badge><span class="seeing-dot"></span>Gemini sedang melihat</div>
+      <div class="seeing-badge" data-badge><span class="seeing-dot"></span><span data-badge-text>Gemini sedang melihat</span></div>
       <div class="label-layer" id="labelsRight"></div>
       <div class="transcript-box" data-transcript>
         <div class="transcript-user" data-t-user></div>
         <div class="transcript-ai" data-t-ai></div>
       </div>
-      <div class="reticle"></div>
+      <div class="vr-dashboard" data-dashboard>
+        <div class="vr-dash-title">Dasbor VR vbams · Tatap 1,5 dtk / Tap</div>
+        <button class="vr-btn btn-live" data-action="live">✨ Gemini Live (Suara + Kamera)</button>
+        <button class="vr-btn" data-action="scan">👁️ Pindai Label</button>
+        <button class="vr-btn" data-action="mock">🏷️ Mode Contoh</button>
+        <button class="vr-btn" data-action="interrupt">🔇 Potong Suara</button>
+        <button class="vr-btn" data-action="hideDash">✖️ Sembunyi</button>
+      </div>
+      <div class="reticle-wrap">
+        <svg class="reticle-ring" viewBox="0 0 28 28"><circle cx="14" cy="14" r="11" data-dwell-ring /></svg>
+        <div class="reticle-dot"></div>
+      </div>
     </div>
   </div>
 
+  <!-- Compact bottom bar for initial setup / outside VR -->
   <div id="controls">
     <button class="btn btn-primary" id="btnStartCam">Mulai Kamera</button>
-    <button class="btn btn-primary" id="btnScan" style="display:none;">Pindai Gemini</button>
-    <button class="btn" id="btnMock" style="display:none;">Mode Contoh</button>
-    <button class="btn btn-talk" id="btnTalk" style="display:none;">Tahan Tanya</button>
+    <button class="btn" id="btnToggleDash">Dasbor VR</button>
     <button class="btn" id="btnView">Stereo VR</button>
     <button class="btn" id="btnSettings">Pengaturan</button>
   </div>
 
-  <!-- Privacy Consent Modal (Bahasa Indonesia) -->
+  <!-- Privacy Consent Modal -->
   <div class="modal-backdrop" id="consentModal">
     <div class="modal">
-      <h2>Persetujuan Pengiriman Kamera</h2>
-      <p>Saat mode <strong>Pindai Gemini</strong> aktif, foto ruangan dari kamera HP Anda akan dikirim ke server Google Gemini (maksimal 1 foto per detik) untuk mengenali nama benda.</p>
+      <h2>Persetujuan Kamera &amp; Mikrofon</h2>
+      <p>Saat <strong>Gemini Live</strong> atau <strong>Pindai Label</strong> aktif, foto ruangan dan suara Anda dikirim ke server Google Gemini secara real-time.</p>
       <ul>
-        <li>Gambar tidak disimpan di HP maupun server oleh vbams.</li>
+        <li>Gambar &amp; audio tidak disimpan oleh vbams.</li>
         <li>Tidak ada pengenalan wajah — manusia selalu dilabeli <strong>"Orang"</strong>.</li>
-        <li>Indikator merah <em>"Gemini sedang melihat"</em> selalu tampil, dan Anda bisa menekan <strong>Berhenti</strong> kapan saja.</li>
-        <li>Mintalah izin orang di sekitar sebelum memindai ruangan.</li>
+        <li>Indikator merah selalu tampil di kedua mata VR, dan Anda bisa berhenti kapan saja.</li>
+        <li>Mintalah izin orang di sekitar sebelum memindai.</li>
       </ul>
       <div class="modal-actions">
         <button class="btn" id="btnConsentDecline">Batal</button>
-        <button class="btn btn-primary" id="btnConsentAccept">Setuju &amp; Pindai</button>
+        <button class="btn btn-primary" id="btnConsentAccept">Setuju &amp; Lanjut</button>
       </div>
     </div>
   </div>
@@ -239,11 +333,11 @@
     <div class="modal">
       <h2>Pengaturan vbams</h2>
       <div class="field">
-        <label for="inputApiKey">Gemini API Key (tersimpan lokal di browser HP Anda saja)</label>
+        <label for="inputApiKey">Gemini API Key (tersimpan lokal di browser HP saja)</label>
         <input id="inputApiKey" type="password" placeholder="Tempel AIza... dari Google AI Studio" autocomplete="off" />
       </div>
       <div class="field">
-        <label for="selectModel">Model Gemini Vision &amp; Tanya</label>
+        <label for="selectModel">Model Gemini Vision (Label Benda)</label>
         <select id="selectModel">
           <option value="gemini-4-hydrogen">gemini-4-hydrogen (Default resmi)</option>
           <option value="gemini-3.8-flash">gemini-3.8-flash (Cepat)</option>
@@ -251,12 +345,17 @@
         </select>
       </div>
       <div class="field">
-        <label for="inputInterval">Interval Pindai (detik, minimal 1.0)</label>
+        <label for="selectLiveModel">Model Gemini Live (Suara Real-Time)</label>
+        <select id="selectLiveModel">
+          <option value="gemini-3.8-live">gemini-3.8-live (Resmi terbaru)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="inputInterval">Interval Pindai Label (detik, min 1.0)</label>
         <input id="inputInterval" type="number" min="1" max="5" step="0.5" value="1.5" />
       </div>
-      <p style="font-size:12px;color:#90a8c0;">Tips iPhone 11 / Android: Tambahkan halaman ini ke Layar Utama (<em>Add to Home Screen</em>) agar tampil layar penuh tanpa bar browser di dalam casing Cardboard.</p>
       <div class="modal-actions">
-        <button class="btn" id="btnResetConsent">Reset Persetujuan</button>
+        <button class="btn" id="btnResetConsent">Reset Izin</button>
         <button class="btn" id="btnSettingsClose">Tutup</button>
         <button class="btn btn-primary" id="btnSettingsSave">Simpan</button>
       </div>
