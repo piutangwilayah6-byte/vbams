@@ -1,0 +1,86 @@
+name: 3. Build vbams.apk (Android — Gratis)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versi rilis Android (contoh: 0.1.0)'
+        required: true
+        default: '0.1.0'
+      bundle_id:
+        description: 'Android Application ID (contoh: com.vbams.app)'
+        required: true
+        default: 'com.example.vbams'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      UNITY_VERSION: '6000.6.8f1'
+      CARDBOARDXR_BUNDLE_ID: ${{ inputs.bundle_id }}
+      CARDBOARDXR_VERSION: ${{ inputs.version }}
+      CARDBOARDXR_BUILD: ${{ github.run_number }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare app icon
+        run: |
+          mkdir -p Assets/_Project/Branding
+          if [ ! -f Assets/_Project/Branding/AppIcon.png ]; then
+            cp Tools/ci/vbams-icon-1024.png Assets/_Project/Branding/AppIcon.png
+          fi
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: unity-android-library-${{ env.UNITY_VERSION }}-${{ hashFiles('Packages/manifest.json', 'Packages/packages-lock.json') }}
+          restore-keys: |
+            unity-android-library-${{ env.UNITY_VERSION }}-
+
+      - name: Build vbams.apk with Unity (Android)
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          CARDBOARDXR_BUNDLE_ID: ${{ inputs.bundle_id }}
+          CARDBOARDXR_VERSION: ${{ inputs.version }}
+          CARDBOARDXR_BUILD: ${{ github.run_number }}
+        with:
+          unityVersion: 6000.6.8f1
+          targetPlatform: Android
+          buildMethod: ProjectBootstrap.StereoBuilder.BuildAndroid
+          androidExportType: androidPackage
+
+      - name: Locate & rename APK
+        run: |
+          APK=$(find Builds build -name "*.apk" 2>/dev/null | head -1)
+          if [ -z "$APK" ]; then
+            echo "::error::APK output not found."
+            exit 1
+          fi
+          OUT="vbams-v${CARDBOARDXR_VERSION}-b${CARDBOARDXR_BUILD}.apk"
+          cp "$APK" "$OUT"
+          ls -lh "$OUT"
+          echo "APK_FILE=$OUT" >> "$GITHUB_ENV"
+
+      - name: Upload vbams.apk as Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vbams-android-v${{ inputs.version }}-b${{ github.run_number }}
+          path: ${{ env.APK_FILE }}
+
+      - name: Publish direct download link on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="android-v${CARDBOARDXR_VERSION}-b${CARDBOARDXR_BUILD}"
+          gh release create "$TAG" "$APK_FILE" \
+            --title "vbams ${TAG} (Android APK)" \
+            --notes "Build Android gratis untuk vbams (CardboardXR + Demo Label Benda + Gemini). Langsung download dan install APK di HP Android (Android 10+, ARCore, Vulkan)."
