@@ -9,14 +9,17 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Request Unity 6000.6.8f1 manual activation file (.alf)
-        id: getManualLicenseFile
-        uses: game-ci/unity-request-activation-file@v2
-        with:
-          unityVersion: 6000.6.8f1
+      - name: Generate Unity 6000.6.8f1 manual activation file (.alf)
+        run: |
+          mkdir -p alf_out
+          docker run --rm -v "$PWD/alf_out:/out" -w /out \
+            unityci/editor:ubuntu-6000.6.8f1-base-4 \
+            unity-editor -batchmode -nographics -createManualActivationFile -logfile /dev/stdout || true
+          ls -la alf_out
+          ls alf_out/*.alf
 
       - name: Upload .alf artifact
         uses: actions/upload-artifact@v4
         with:
           name: unity-activation-request-alf
-          path: ${{ steps.getManualLicenseFile.outputs.filePath }}
+          path: alf_out/*.alf
