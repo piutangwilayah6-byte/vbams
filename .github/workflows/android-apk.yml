@@ -22,6 +22,7 @@ jobs:
 
     env:
       UNITY_VERSION: '6000.6.8f1'
+      UNITY_IMAGE: 'unityci/editor:ubuntu-6000.6.8f1-android-4'
       CARDBOARDXR_BUNDLE_ID: ${{ inputs.bundle_id }}
       CARDBOARDXR_VERSION: ${{ inputs.version }}
       CARDBOARDXR_BUILD: ${{ github.run_number }}
@@ -45,20 +46,51 @@ jobs:
           restore-keys: |
             unity-android-library-${{ env.UNITY_VERSION }}-
 
-      - name: Build vbams.apk with Unity (Android)
-        uses: game-ci/unity-builder@v4
+      - name: Build vbams.apk with Unity 6000.6.8f1 (Android)
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-          CARDBOARDXR_BUNDLE_ID: ${{ inputs.bundle_id }}
-          CARDBOARDXR_VERSION: ${{ inputs.version }}
-          CARDBOARDXR_BUILD: ${{ github.run_number }}
-        with:
-          unityVersion: 6000.6.8f1
-          targetPlatform: Android
-          buildMethod: ProjectBootstrap.StereoBuilder.BuildAndroid
-          androidExportType: androidPackage
+        run: |
+          docker run --rm \
+            -v "$PWD:/project" \
+            -w /project \
+            -e UNITY_LICENSE \
+            -e UNITY_EMAIL \
+            -e UNITY_PASSWORD \
+            -e CARDBOARDXR_BUNDLE_ID \
+            -e CARDBOARDXR_VERSION \
+            -e CARDBOARDXR_BUILD \
+            "$UNITY_IMAGE" \
+            bash -lc '
+              set -euo pipefail
+              AUTH_ARGS=()
+              if [ -n "${UNITY_LICENSE:-}" ]; then
+                mkdir -p /root/.local/share/unity3d/Unity
+                printf "%s" "$UNITY_LICENSE" > /root/.local/share/unity3d/Unity/Unity_lic.ulf
+              elif [ -n "${UNITY_EMAIL:-}" ] && [ -n "${UNITY_PASSWORD:-}" ]; then
+                AUTH_ARGS=(-username "$UNITY_EMAIL" -password "$UNITY_PASSWORD")
+              else
+                echo "::error::Set UNITY_EMAIL + UNITY_PASSWORD or UNITY_LICENSE in GitHub Secrets."
+                exit 1
+              fi
+
+              echo "== Step 1: Generate missing demo scenes (Labels.unity)"
+              unity-editor -batchmode -nographics -quit -projectPath /project \
+                "${AUTH_ARGS[@]}" \
+                -executeMethod ProjectBootstrap.DemoScenes.MakeMissing \
+                -logFile /project/make.log || true
+              grep -E "\[DemoScenes\]|error CS|License|Activation" /project/make.log | head -40 || true
+
+              echo "== Step 2: Build Android APK (vbams)"
+              unity-editor -batchmode -nographics -quit -projectPath /project \
+                "${AUTH_ARGS[@]}" \
+                -buildTarget Android \
+                -executeMethod ProjectBootstrap.StereoBuilder.BuildAndroid \
+                -logFile /project/android.log || true
+              grep -E "\[Build\]|error CS|License|Activation|Build Succeeded|Build Failed" /project/android.log | head -50 || true
+              grep -q "Build Succeeded" /project/android.log
+            '
 
       - name: Locate & rename APK
         run: |
@@ -72,11 +104,16 @@ jobs:
           ls -lh "$OUT"
           echo "APK_FILE=$OUT" >> "$GITHUB_ENV"
 
-      - name: Upload vbams.apk as Artifact
+      - name: Upload vbams.apk & logs as Artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vbams-android-v${{ inputs.version }}-b${{ github.run_number }}
-          path: ${{ env.APK_FILE }}
+          path: |
+            vbams-*.apk
+            make.log
+            android.log
+          if-no-files-found: ignore
 
       - name: Publish direct download link on GitHub Releases
         env:
