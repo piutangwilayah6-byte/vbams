@@ -1,0 +1,62 @@
+name: Build vbams.apk (Android Native — Zero License)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android-app/**'
+      - 'web/**'
+      - '.github/workflows/build-native-android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Bundle web VR + Gemini Live assets & app icon into Android app
+        run: |
+          mkdir -p android-app/app/src/main/assets/web
+          cp -R web/* android-app/app/src/main/assets/web/
+          mkdir -p android-app/app/src/main/res/mipmap-xxxhdpi
+          cp Tools/ci/vbams-icon-1024.png android-app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+
+      - name: Build signed vbams.apk
+        working-directory: android-app
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../vbams-v1.0.0.apk
+          ls -lh ../vbams-v1.0.0.apk
+
+      - name: Upload vbams.apk as Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vbams-apk-v1.0.0-b${{ github.run_number }}
+          path: vbams-v1.0.0.apk
+
+      - name: Publish vbams.apk to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="vbams-apk-v1.0.0-b${{ github.run_number }}"
+          gh release create "$TAG" vbams-v1.0.0.apk \
+            --title "vbams ${TAG} (Android APK + Gemini Live VR)" \
+            --notes "Aplikasi Android vbams dengan tampilan Stereo Cardboard VR, Dasbor VR bisa diklik (tatap 1,5 dtk / tap), Gemini Live suara+kamera real-time, dan Label Benda."
