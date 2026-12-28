@@ -5,31 +5,18 @@ on:
 
 jobs:
   request-activation-file:
-    runs-on: macos-15
-    timeout-minutes: 45
-
-    env:
-      UNITY_VERSION: '6000.6.8f1'
-      UNITY_PATH: '/Applications/Unity/Hub/Editor/6000.6.8f1/Unity.app/Contents/MacOS/Unity'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - name: Install Unity Hub & Unity ${{ env.UNITY_VERSION }}
-        run: |
-          if [ ! -x "$UNITY_PATH" ]; then
-            brew install --cask unity-hub
-            HUB="/Applications/Unity Hub.app/Contents/MacOS/Unity Hub"
-            CHANGESET=$(curl -fsSL "https://services.api.unity.com/unity/editor/release/v1/releases?version=${UNITY_VERSION}" \
-              | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['results'][0]['shortRevision'])")
-            "$HUB" -- --headless install --version "$UNITY_VERSION" --changeset "$CHANGESET"
-          fi
-
-      - name: Generate Unity .alf activation request file
-        run: |
-          "$UNITY_PATH" -batchmode -createManualActivationFile -nographics -logfile alf.log || true
-          ls -lh *.alf
+      - name: Request Unity 6000.6.8f1 manual activation file (.alf)
+        id: getManualLicenseFile
+        uses: game-ci/unity-request-activation-file@v2
+        with:
+          unityVersion: 6000.6.8f1
 
       - name: Upload .alf artifact
         uses: actions/upload-artifact@v4
         with:
           name: unity-activation-request-alf
-          path: '*.alf'
+          path: ${{ steps.getManualLicenseFile.outputs.filePath }}
