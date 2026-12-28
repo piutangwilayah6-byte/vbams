@@ -1,0 +1,220 @@
+name: Build & Upload vbams iOS to TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versi aplikasi (contoh: 1.0.0)'
+        required: true
+        default: '1.0.0'
+      build_number:
+        description: 'Nomor build untuk versi ini (naikkan jika upload ulang versi sama)'
+        required: true
+        default: '1'
+      bundle_id:
+        description: 'iOS Bundle ID milik Anda di App Store Connect (contoh: com.namaanda.vbams)'
+        required: true
+        default: 'com.example.vbams'
+      skip_upload:
+        description: 'Hanya build .ipa tanpa upload ke TestFlight (true/false)'
+        required: false
+        default: 'false'
+
+jobs:
+  build-and-upload-testflight:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    env:
+      UNITY_VERSION: '6000.6.8f1'
+      UNITY_PATH: '/Applications/Unity/Hub/Editor/6000.6.8f1/Unity.app/Contents/MacOS/Unity'
+      CARDBOARDXR_BUNDLE_ID: ${{ inputs.bundle_id }}
+      CARDBOARDXR_VERSION: ${{ inputs.version }}
+      CARDBOARDXR_BUILD: ${{ inputs.build_number }}
+      CARDBOARDXR_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare opaque 1024x1024 app icon for App Store Connect
+        run: |
+          mkdir -p Assets/_Project/Branding
+          if [ ! -f Assets/_Project/Branding/AppIcon.png ]; then
+            cp Tools/ci/vbams-icon-1024.png Assets/_Project/Branding/AppIcon.png
+          fi
+          sips -g hasAlpha Assets/_Project/Branding/AppIcon.png
+
+      - name: Cache Unity Editor & Library
+        uses: actions/cache@v4
+        with:
+          path: |
+            Library
+          key: unity-ios-library-${{ env.UNITY_VERSION }}-${{ hashFiles('Packages/manifest.json', 'Packages/packages-lock.json') }}
+          restore-keys: |
+            unity-ios-library-${{ env.UNITY_VERSION }}-
+
+      - name: Install Unity Hub & Unity ${{ env.UNITY_VERSION }} (iOS module)
+        run: |
+          if [ ! -x "$UNITY_PATH" ]; then
+            brew install --cask unity-hub
+            HUB="/Applications/Unity Hub.app/Contents/MacOS/Unity Hub"
+            CHANGESET=$(curl -fsSL "https://services.api.unity.com/unity/editor/release/v1/releases?version=${UNITY_VERSION}" \
+              | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['results'][0]['shortRevision'])")
+            echo "Installing Unity ${UNITY_VERSION} (${CHANGESET}) with iOS module..."
+            "$HUB" -- --headless install --version "$UNITY_VERSION" --changeset "$CHANGESET" --module ios --cm
+          fi
+          "$UNITY_PATH" -version
+
+      - name: Activate Unity License
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        run: |
+          if [ -n "$UNITY_LICENSE" ]; then
+            mkdir -p "$HOME/Library/Application Support/Unity"
+            printf '%s' "$UNITY_LICENSE" > "$HOME/Library/Application Support/Unity/Unity_lic.ulf"
+          elif [ -n "$UNITY_SERIAL" ]; then
+            "$UNITY_PATH" -batchmode -quit -nographics \
+              -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" -serial "$UNITY_SERIAL" \
+              -logFile unity-license.log
+          else
+            echo "::error::Set UNITY_LICENSE (Personal .ulf) or UNITY_SERIAL+UNITY_EMAIL+UNITY_PASSWORD in GitHub Secrets."
+            exit 1
+          fi
+
+      - name: Generate missing demo scenes (Labels.unity)
+        run: |
+          "$UNITY_PATH" -batchmode -quit -nographics -projectPath . \
+            -executeMethod ProjectBootstrap.DemoScenes.MakeMissing -logFile make.log || true
+          cat make.log | grep -E "\[DemoScenes\]|error CS" | head -30 || true
+          ! grep -q "error CS" make.log
+
+      - name: Run EditMode unit tests
+        run: |
+          "$UNITY_PATH" -batchmode -nographics -projectPath . \
+            -runTests -testPlatform EditMode -testResults results.xml -logFile tests.log || true
+          python3 -c "
+          import xml.etree.ElementTree as ET, sys
+          tree = ET.parse('results.xml')
+          root = tree.getroot()
+          print('Tests:', root.attrib.get('total'), 'Passed:', root.attrib.get('passed'), 'Failed:', root.attrib.get('failed'))
+          if int(root.attrib.get('failed', '1')) != 0:
+              sys.exit(1)
+          "
+
+      - name: Export iOS Xcode project from Unity
+        run: |
+          CARDBOARDXR_VIDEOS="$RUNNER_TEMP/none" zsh Tools/make_videos.sh
+          "$UNITY_PATH" -batchmode -quit -nographics -projectPath . -buildTarget iOS \
+            -executeMethod ProjectBootstrap.StereoBuilder.BuildIos -logFile unity-ios.log || true
+          grep -E "\[Build\]|error CS" unity-ios.log | head -30 || true
+          grep -q "Build Succeeded" unity-ios.log
+
+      - name: Verify Xcode project (ARKit, Info.plist permissions, AppIcon)
+        run: |
+          X=Builds/iOS
+          grep -q libUnityARKit "$X/Unity-iPhone.xcodeproj/project.pbxproj"
+          plutil -extract ITSAppUsesNonExemptEncryption raw "$X/Info.plist"
+          plutil -extract NSCameraUsageDescription raw "$X/Info.plist"
+          plutil -extract NSMicrophoneUsageDescription raw "$X/Info.plist"
+
+      - name: Install Apple Distribution Certificate & Provisioning Profile
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASS="vbams-ci-temp-pass"
+          CERT_PATH="$RUNNER_TEMP/dist.p12"
+          PROFILE_PATH="$RUNNER_TEMP/vbams.mobileprovision"
+
+          echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          echo "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          PROFILE_UUID=$(security cms -D -i "$PROFILE_PATH" | plutil -extract UUID raw -)
+          PROFILE_NAME=$(security cms -D -i "$PROFILE_PATH" | plutil -extract Name raw -)
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+
+      - name: Archive and Export IPA with Xcode
+        run: |
+          ARCHIVE="$RUNNER_TEMP/vbams.xcarchive"
+          EXPORT_DIR="$RUNNER_TEMP/ipa"
+          EXPORT_PLIST="$RUNNER_TEMP/ExportOptions.plist"
+
+          cat > "$EXPORT_PLIST" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${CARDBOARDXR_TEAM_ID}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${CARDBOARDXR_BUNDLE_ID}</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -project Builds/iOS/Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$ARCHIVE" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$CARDBOARDXR_TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            archive
+
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE" \
+            -exportPath "$EXPORT_DIR" \
+            -exportOptionsPlist "$EXPORT_PLIST"
+
+          ls -lh "$EXPORT_DIR"/*.ipa
+
+      - name: Upload IPA to TestFlight (App Store Connect API)
+        if: ${{ inputs.skip_upload != 'true' }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          echo "$ASC_API_KEY_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          IPA_FILE=$(ls "$RUNNER_TEMP/ipa"/*.ipa | head -1)
+          xcrun altool --upload-app --type ios -f "$IPA_FILE" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Upload IPA & logs as workflow artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vbams-ios-${{ inputs.version }}-b${{ inputs.build_number }}
+          path: |
+            ${{ runner.temp }}/ipa/*.ipa
+            results.xml
+            make.log
+            tests.log
+            unity-ios.log
+          if-no-files-found: ignore

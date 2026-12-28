@@ -1,0 +1,6 @@
+{
+  "VisionModel": "gemini-4-hydrogen",
+  "LiveModel": "gemini-3.8-live",
+  "TokenServerUrl": "",
+  "LocalApiKey": "GANTI_DENGAN_GEMINI_API_KEY_UNTUK_TES_PRIBADI_SAJA"
+}
